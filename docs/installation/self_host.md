@@ -10,7 +10,11 @@ slug: /self-host
 
 This guide deploys Maxun on your own server with **Docker Compose**, behind an **NGINX reverse proxy** with **HTTPS**. Maxun is only exposed on `localhost`, and NGINX serves it securely on your own domain (for example `maxun.my.domain`).
 
-For a quick local install to try Maxun, see [Docker Compose](/installation/docker) instead. For a full list of settings, see [Environment Variables](/installation/environment_variables).
+For a quick local install to try Maxun, see [Docker Compose](/installation/docker) instead.
+
+:::note Already running Maxun before v0.1.1?
+v0.1.1 moves to PostgreSQL 18 (data folder `db18` instead of `db`) and replaces the MinIO image. Follow [Upgrading to v0.1.1](/installation/upgrade#upgrading-to-v011) to move your existing data.
+::: For a full list of settings, see [Environment Variables](/installation/environment_variables).
 
 ## Prerequisites
 
@@ -25,7 +29,7 @@ Create a folder for Maxun and the sub-folders used to persist data between conta
 
 ```bash
 cd /home/$USER/Docker/
-mkdir -p maxun/{db,minio,redis}
+mkdir -p maxun/{db18,minio}
 cd maxun
 ```
 
@@ -45,6 +49,7 @@ openssl rand -base64 24   # DB_PASSWORD
 openssl rand -hex 32      # ENCRYPTION_KEY (must be 64 hex characters)
 openssl rand -base64 48   # SESSION_SECRET
 openssl rand -base64 24   # MINIO_SECRET_KEY
+openssl rand -hex 32      # BROWSER_SERVICE_TOKEN
 ```
 
 Then create `.env` and paste in the values:
@@ -64,9 +69,6 @@ MINIO_PORT=9000
 MINIO_CONSOLE_PORT=9001
 MINIO_ACCESS_KEY=minio
 MINIO_SECRET_KEY=<output of fifth command>
-REDIS_HOST=maxun-redis
-REDIS_PORT=6379
-REDIS_PASSWORD=
 BACKEND_PORT=8080
 FRONTEND_PORT=5173
 BACKEND_URL=https://maxun.my.domain
@@ -74,6 +76,7 @@ PUBLIC_URL=https://maxun.my.domain
 VITE_BACKEND_URL=https://maxun.my.domain
 VITE_PUBLIC_URL=https://maxun.my.domain
 MAXUN_TELEMETRY=true
+BROWSER_SERVICE_TOKEN=<output of sixth command>
 ```
 
 > **Note:** Don't put a literal `$` in any value. Docker Compose reads it as a variable and silently drops it, leaving you with a shorter secret. Double it (`$$`) to escape it.
@@ -82,17 +85,25 @@ Whichever option you use, check the file and set `BACKEND_URL`, `PUBLIC_URL`, `V
 
 ## 3. Create `docker-compose.yml`
 
-Use the production compose file from the [full self-hosting guide](https://github.com/getmaxun/maxun/blob/develop/docs/self-hosting-docker.md). It runs five services:
+Use the production compose file from the [full self-hosting guide](https://github.com/getmaxun/maxun/blob/develop/docs/self-hosting-docker.md). It runs four services:
 
 | Service | Image | Purpose |
 |---|---|---|
-| `postgres` | `postgres:17` | Database for robots, runs and users |
-| `redis` | `redis:7` | In-memory data store used by the backend |
-| `minio` | `minio/minio` | Storage for screenshots and files |
+| `postgres` | `postgres:18` | Database for robots, runs and users. Data lives in `maxun/db18` |
+| `minio` | `pgsty/silo` | Storage for screenshots and files. [Silo](https://github.com/pgsty/silo) is a maintained MinIO fork; the `minio/minio` image was removed from Docker Hub |
 | `backend` | `getmaxun/maxun-backend:latest` | API, robots and browser automation, bound to `127.0.0.1:8080` |
 | `frontend` | `getmaxun/maxun-frontend:latest` | Web app, bound to `127.0.0.1:5173` |
 
 The backend and frontend only listen on `127.0.0.1`, so Maxun is not reachable from the internet until you configure the reverse proxy.
+
+### Add a browser service
+
+The backend image does not include a browser. Recording robots and running them needs a separate **browser service**, which the production compose file above does not include. Without one, robots fail with `Failed to connect to browser service`. Choose one of these:
+
+- **Run Maxun's browser service (recommended).** Copy the `browser` service from the repository's [docker-compose.yml](https://github.com/getmaxun/maxun/blob/develop/docker-compose.yml) into your compose file, and set `BROWSER_WS_HOST=browser` in `.env`. Keep its ports published on `127.0.0.1` only: anyone who can reach them can control the browser.
+- **Use a browser service you run elsewhere.** Point the backend at it with `BROWSER_WS_HOST`, `BROWSER_WS_PORT` and `BROWSER_HEALTH_PORT`, and set `BROWSER_SERVICE_TOKEN` if the service uses one. The backend first calls `http://BROWSER_WS_HOST:BROWSER_HEALTH_PORT/health` and connects to the `wsEndpoint` that it returns, so the service must provide the same `/health` endpoint as Maxun's [browser service](https://github.com/getmaxun/maxun/tree/develop/browser). A bare Playwright or CDP WebSocket URL is not enough.
+
+Either way, set the same `BROWSER_SERVICE_TOKEN` on the backend and the browser service. See [Environment Variables](/installation/environment_variables).
 
 ## 4. Start Maxun
 
